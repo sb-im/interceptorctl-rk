@@ -65,6 +65,10 @@ class FakeSocket:
         self.bound = None
         self.timeout = None
         self.closed = False
+        self.now = 0.0
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
 
     def bind(self, address) -> None:
         self.bound = address
@@ -78,9 +82,11 @@ class FakeSocket:
 
     def recv(self, _size: int) -> bytes:
         if not self.receive_script:
+            self.sleep(self.timeout)
             raise socket.timeout()
         item = self.receive_script.pop(0)
         if item is TIMEOUT:
+            self.sleep(self.timeout)
             raise socket.timeout()
         assert isinstance(item, bytes)
         return item
@@ -105,7 +111,8 @@ def configurator(fake: FakeSocket) -> MotorCanConfigurator:
         scan_window_s=0.1,
         quiet_window_timeout_s=0.1,
         socket_factory=lambda *_args: fake,
-        sleeper=lambda _seconds: None,
+        monotonic=lambda: fake.now,
+        sleeper=fake.sleep,
     )
 
 
@@ -214,7 +221,38 @@ class MotorCanPacketTest(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(result["error_code"], "motor_not_found")
         self.assertEqual(result["motor_ids"], [])
-        self.assertEqual(unpack_sent(fake), expected_scan_queries())
+        sent = unpack_sent(fake)
+        sweep = expected_scan_queries()
+        self.assertGreater(len(sent), len(sweep))
+        self.assertEqual(sent, sweep * (len(sent) // len(sweep)))
+
+    def test_scan_retries_silent_sweep_and_checks_all_observed_ids(self) -> None:
+        fake = FakeSocket([TIMEOUT, VERSION_ID_1, TIMEOUT, VERSION_ID_2, TIMEOUT])
+
+        result = configurator(fake).scan()
+
+        self.assertEqual(result["error_code"], "multiple_motors_found")
+        self.assertEqual(result["motor_ids"], [1, 2])
+
+    def test_read_retries_only_when_first_packet_is_missing(self) -> None:
+        fake = FakeSocket([
+            STATUS_DISABLED, TIMEOUT, TIMEOUT, *response_packets(1, CURRENT_LOGICAL)
+        ])
+
+        result = configurator(fake).read_homing_config(1)
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(unpack_sent(fake), [(0x0100, bytes.fromhex("22 6B"))] * 2)
+
+    def test_read_does_not_resend_after_a_partial_reply(self) -> None:
+        first = response_packets(1, CURRENT_LOGICAL)[0]
+        fake = FakeSocket([STATUS_DISABLED, TIMEOUT, first, TIMEOUT])
+
+        result = configurator(fake).read_homing_config(1)
+
+        self.assertEqual(result["error_code"], "read_homing_timeout")
+        self.assertEqual(result["expected_packet"], 1)
+        self.assertEqual(unpack_sent(fake), [(0x0100, bytes.fromhex("22 6B"))])
 
     def test_read_reassembles_repeated_command_packets(self) -> None:
         fake = FakeSocket(

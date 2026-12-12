@@ -38,6 +38,8 @@ FRAME_END = 0x6B
 SCAN_MOTOR_ID_MIN = 1
 SCAN_MOTOR_ID_MAX = 32
 SCAN_PROBE_INTERVAL_S = 0.002
+READ_RETRY_INTERVAL_S = 0.10
+READ_RETRY_WINDOW_S = 1.15
 POST_ID_CHANGE_SETTLE_S = 0.5
 POST_ID_CHANGE_SCAN_ATTEMPTS = 3
 POST_ID_CHANGE_RETRY_INTERVAL_S = 0.25
@@ -255,7 +257,7 @@ class MotorCanConfigurator:
             sock = None
             try:
                 sock = self._open_socket()
-                motors = self._scan_on_socket(sock, frames)
+                motors = self._scan_with_retry(sock, frames)
                 motor_ids = [item["motor_id"] for item in motors]
                 result.update(motor_ids=motor_ids, motors=motors)
                 result.update(
@@ -557,7 +559,7 @@ class MotorCanConfigurator:
         if motor_id is not None:
             return self._validate_motor_id(motor_id), None
 
-        motors = self._scan_on_socket(sock, frames)
+        motors = self._scan_with_retry(sock, frames)
         motor_ids = [item["motor_id"] for item in motors]
         if not motors:
             raise MotorCanError(
@@ -578,6 +580,31 @@ class MotorCanConfigurator:
     def _scan_on_socket(
         self, sock: Any, frames: List[Dict[str, Any]]
     ) -> List[Dict[str, Any]]:
+        self._send_version_queries(sock, frames)
+        found: Dict[int, Dict[str, Any]] = {}
+        self._collect_version_replies(sock, frames, self._monotonic() + self.scan_window_s, found)
+        return [found[motor_id] for motor_id in sorted(found)]
+
+    def _scan_with_retry(
+        self, sock: Any, frames: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        motors = self._scan_on_socket(sock, frames)
+        if motors:
+            return motors
+
+        # A driver can miss a query during part of its idle cycle. Cover a
+        # full MCU polling interval and collect all IDs before deciding the
+        # motor is unique.
+        found: Dict[int, Dict[str, Any]] = {}
+        deadline = self._monotonic() + READ_RETRY_WINDOW_S
+        while (now := self._monotonic()) < deadline:
+            self._send_version_queries(sock, frames)
+            self._collect_version_replies(
+                sock, frames, min(now + READ_RETRY_INTERVAL_S, deadline), found
+            )
+        return [found[motor_id] for motor_id in sorted(found)]
+
+    def _send_version_queries(self, sock: Any, frames: List[Dict[str, Any]]) -> None:
         # Some production motor firmware responds to the address-0 query only
         # while configured as ID 1.  Never rely on or send a broadcast frame:
         # probe the agreed production range with addressed, read-only version
@@ -591,8 +618,13 @@ class MotorCanConfigurator:
                 # it while remaining far faster than the response window.
                 self._sleeper(SCAN_PROBE_INTERVAL_S)
 
-        deadline = self._monotonic() + self.scan_window_s
-        found: Dict[int, Dict[str, Any]] = {}
+    def _collect_version_replies(
+        self,
+        sock: Any,
+        frames: List[Dict[str, Any]],
+        deadline: float,
+        found: Dict[int, Dict[str, Any]],
+    ) -> None:
         while True:
             received = self._receive_frame(sock, frames, deadline)
             if received is None:
@@ -614,7 +646,6 @@ class MotorCanConfigurator:
                 "version_raw_hex": _hex_bytes(data[1:-1]),
                 "response_data_hex": _hex_bytes(data),
             }
-        return [found[motor_id] for motor_id in sorted(found)]
 
     def _change_motor_id_on_socket(
         self,
@@ -826,6 +857,37 @@ class MotorCanConfigurator:
         motor_id: int,
     ) -> HomingConfig:
         motor_id = self._validate_motor_id(motor_id)
+        try:
+            return self._query_homing(sock, frames, motor_id, self.timeout_s)
+        except MotorCanError as exc:
+            if exc.code != "read_homing_timeout" or exc.details["expected_packet"] != 0:
+                raise
+
+        # Only resend a read that had no reply. Once fragments have started,
+        # never merge them with fragments from a retry.
+        deadline = self._monotonic() + READ_RETRY_WINDOW_S
+        while (remaining := deadline - self._monotonic()) > 0:
+            try:
+                return self._query_homing(
+                    sock, frames, motor_id, min(READ_RETRY_INTERVAL_S, remaining)
+                )
+            except MotorCanError as exc:
+                if exc.code != "read_homing_timeout" or exc.details["expected_packet"] != 0:
+                    raise
+        raise MotorCanError(
+            "read_homing_timeout",
+            "timed out waiting for the complete 0x22 response",
+            motor_id=motor_id,
+            expected_packet=0,
+        )
+
+    def _query_homing(
+        self,
+        sock: Any,
+        frames: List[Dict[str, Any]],
+        motor_id: int,
+        first_packet_timeout_s: float,
+    ) -> HomingConfig:
         base_id = motor_id << 8
         self._send_frame(
             sock,
@@ -834,7 +896,7 @@ class MotorCanConfigurator:
             bytes((CMD_READ_HOME_PARAMS, FRAME_END)),
         )
 
-        deadline = self._monotonic() + self.timeout_s
+        deadline = self._monotonic() + first_packet_timeout_s
         expected_packet = 0
         logical = bytearray()
         while True:
@@ -881,6 +943,8 @@ class MotorCanConfigurator:
             if expected_packet == 0 and data == bytes((CMD_READ_HOME_PARAMS, FRAME_END)):
                 continue
 
+            if expected_packet == 0:
+                deadline = self._monotonic() + self.timeout_s
             logical.extend(data if packet_index == 0 else data[1:])
             expected_packet += 1
             # The 0x22 reply has a fixed 17-byte logical length.  A numeric
