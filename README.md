@@ -23,9 +23,9 @@ Current released STM32 firmware version: `0x003F`.
 Current RK3588 `interceptorctl` release branch: `main`.
 
 RK update (2026-12-12): factory-web automatic configuration now combines
-motor ID normalization, homing parameters, and fixed CCW movement-positive
-direction with ACK/readback verification. Direction is displayed in the
-existing parameter table; no separate direction-selection panel is required.
+motor ID normalization, CCW homing, and CCW movement-positive direction
+with ACK/readback verification. Both directions are displayed as separate
+parameters; no separate direction-selection panel is required.
 This update does not change or flash MCU firmware.
 
 Firmware `0x003F` keeps the field-verified fan, runtime 90/120-degree setting,
@@ -303,7 +303,7 @@ reads and records the driver status, persistently changes it to ID 1, and
 repeats the directed 1-through-32 scan, which must find only ID 1. It then writes the
 following fixed production values and reads them back field by field:
 
-- sensorless/collision homing, counterclockwise direction (ITC-012 validation)
+- sensorless/collision homing, counterclockwise direction
 - homing speed `300 RPM`, timeout `120000 ms`
 - collision detection speed `80 RPM`, current `2000 mA`, time `400 ms`
 - power-on automatic homing disabled; non-volatile storage requested
