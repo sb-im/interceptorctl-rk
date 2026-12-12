@@ -303,11 +303,11 @@ reads and records the driver status, persistently changes it to ID 1, and
 repeats the directed 1-through-32 scan, which must find only ID 1. It then writes the
 following fixed production values and reads them back field by field:
 
-- sensorless/collision homing, clockwise direction
+- sensorless/collision homing, counterclockwise direction (ITC-012 validation)
 - homing speed `300 RPM`, timeout `120000 ms`
 - collision detection speed `80 RPM`, current `2000 mA`, time `400 ms`
 - power-on automatic homing disabled; non-volatile storage requested
-- movement-positive direction CCW (`D4 60 01 01 6B`), independently of CW homing
+- movement-positive direction CCW (`D4 60 01 01 6B`), as a separate setting
 
 Movement-positive direction is independent of homing direction and the pulse
 DIR-pin setting. `config direction` reads option bit 4 using `1A 6B` (one- or

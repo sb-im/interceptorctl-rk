@@ -13,8 +13,14 @@ class StaticUiTests(unittest.TestCase):
 
     def test_static_assets_use_cache_busting_versions(self):
         html = (BASE_DIR / "static" / "index.html").read_text(encoding="utf-8")
-        self.assertIn('/static/styles.css?v=20261212-motor-direction-3', html)
-        self.assertIn('/static/app.js?v=20261212-motor-direction-3', html)
+        self.assertIn('/static/styles.css?v=20261212-homing-ccw-1', html)
+        self.assertIn('/static/app.js?v=20261212-homing-ccw-1', html)
+
+    def test_homing_direction_target_and_comparison_are_ccw(self):
+        html = (BASE_DIR / "static" / "index.html").read_text(encoding="utf-8")
+        javascript = (BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn('<span>回零方向</span><strong>逆时针（CCW / 1）</strong>', html)
+        self.assertRegex(javascript, r"const motorConfigTarget = \{\s+mode: 2,\s+direction: 1,")
 
     def test_movement_direction_is_integrated_into_auto_configuration(self):
         html = (BASE_DIR / "static" / "index.html").read_text(encoding="utf-8")

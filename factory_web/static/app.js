@@ -59,7 +59,7 @@ const angleStatusLabels = {
 
 const motorConfigTarget = {
   mode: 2,
-  direction: 0,
+  direction: 1,
   homing_speed_rpm: 300,
   homing_timeout_ms: 120000,
   collision_speed_rpm: 80,

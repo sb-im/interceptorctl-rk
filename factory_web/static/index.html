@@ -6,8 +6,8 @@
     <meta name="theme-color" content="#0a1018">
     <meta name="description" content="interceptorctl 图形化生产调试菜单">
     <title>截击机图形化调试台</title>
-    <link rel="stylesheet" href="/static/styles.css?v=20261212-motor-direction-3">
-    <script src="/static/app.js?v=20261212-motor-direction-3" defer></script>
+    <link rel="stylesheet" href="/static/styles.css?v=20261212-homing-ccw-1">
+    <script src="/static/app.js?v=20261212-homing-ccw-1" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -162,7 +162,7 @@
             <div class="motor-config-table" aria-label="电机回零参数目标值与回读值">
               <div class="motor-config-table-head"><span>参数</span><span>自动配置目标</span><span>电机回读</span></div>
               <div><span>回零模式</span><strong>无限位碰撞回零</strong><output data-motor-config="mode">—</output></div>
-              <div><span>回零方向</span><strong>顺时针（CW）</strong><output data-motor-config="direction">—</output></div>
+              <div><span>回零方向</span><strong>逆时针（CCW / 1）</strong><output data-motor-config="direction">—</output></div>
               <div><span>运动正方向</span><strong>逆时针（CCW / 1）</strong><output id="motor-direction-current">尚未读取</output></div>
               <div><span>回零速度</span><strong>300 RPM</strong><output data-motor-config="homing_speed_rpm">—</output></div>
               <div><span>回零超时时间</span><strong>120000 ms</strong><output data-motor-config="homing_timeout_ms">—</output></div>

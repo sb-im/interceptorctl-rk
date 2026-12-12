@@ -45,7 +45,7 @@ CURRENT_LOGICAL = bytes.fromhex(
     "22 00 00 00 1E 00 00 27 10 01 2C 03 20 00 3C 00 6B"
 )
 DESIRED_LOGICAL = bytes.fromhex(
-    "22 02 00 01 2C 00 01 D4 C0 00 50 07 D0 01 90 00 6B"
+    "22 02 01 01 2C 00 01 D4 C0 00 50 07 D0 01 90 00 6B"
 )
 STATUS_DISABLED = can_frame(0x0100, bytes.fromhex("3A 02 6B"))
 STATUS_ENABLED = can_frame(0x0100, bytes.fromhex("3A 03 6B"))
@@ -154,13 +154,13 @@ class MotorCanPacketTest(unittest.TestCase):
         self.assertEqual(
             logical,
             bytes.fromhex(
-                "4C AE 01 02 00 01 2C 00 01 D4 C0 00 50 07 D0 01 90 00 6B"
+                "4C AE 01 02 01 01 2C 00 01 D4 C0 00 50 07 D0 01 90 00 6B"
             ),
         )
         self.assertEqual(
             _split_command_payload(logical),
             [
-                bytes.fromhex("4C AE 01 02 00 01 2C 00"),
+                bytes.fromhex("4C AE 01 02 01 01 2C 00"),
                 bytes.fromhex("4C 01 D4 C0 00 50 07 D0"),
                 bytes.fromhex("4C 01 90 00 6B"),
             ],
@@ -352,7 +352,7 @@ class MotorCanApplyTest(unittest.TestCase):
                 *expected_scan_queries(),
                 (0x0100, bytes.fromhex("1A 6B")),
                 (0x0100, bytes.fromhex("22 6B")),
-                (0x0100, bytes.fromhex("4C AE 01 02 00 01 2C 00")),
+                (0x0100, bytes.fromhex("4C AE 01 02 01 01 2C 00")),
                 (0x0101, bytes.fromhex("4C 01 D4 C0 00 50 07 D0")),
                 (0x0102, bytes.fromhex("4C 01 90 00 6B")),
                 (0x0100, bytes.fromhex("D4 60 01 01 6B")),
@@ -432,6 +432,22 @@ class MotorCanApplyTest(unittest.TestCase):
         self.assertEqual(result["ack"]["result"], ACK_OK)
         self.assertIn("mode", result["mismatches"])
 
+    def test_cw_homing_readback_fails_even_when_movement_direction_is_ccw(self) -> None:
+        cw_homing = DESIRED_LOGICAL[:2] + b"\x00" + DESIRED_LOGICAL[3:]
+        fake = FakeSocket(
+            [
+                VERSION_ID_1, TIMEOUT, STATUS_DISABLED, TIMEOUT,
+                *response_packets(1, cw_homing), WRITE_ACK,
+                STATUS_DISABLED, TIMEOUT, *response_packets(1, cw_homing),
+            ]
+        )
+        result = configurator(fake).apply_default_homing_config(1)
+
+        self.assertFalse(result["verified"])
+        self.assertTrue(result["movement_direction_verified"])
+        self.assertEqual(result["error_code"], "readback_mismatch")
+        self.assertEqual(result["mismatches"]["direction"], {"expected": 1, "actual": 0})
+
     def test_apply_changes_non_factory_id_then_rescans_before_configuration(self) -> None:
         fake = FakeSocket(
             [
@@ -474,7 +490,7 @@ class MotorCanApplyTest(unittest.TestCase):
                 *expected_scan_queries(),
                 (0x0100, bytes.fromhex("1A 6B")),
                 (0x0100, bytes.fromhex("22 6B")),
-                (0x0100, bytes.fromhex("4C AE 01 02 00 01 2C 00")),
+                (0x0100, bytes.fromhex("4C AE 01 02 01 01 2C 00")),
                 (0x0101, bytes.fromhex("4C 01 D4 C0 00 50 07 D0")),
                 (0x0102, bytes.fromhex("4C 01 90 00 6B")),
                 (0x0100, bytes.fromhex("D4 60 01 01 6B")),

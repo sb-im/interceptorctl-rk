@@ -55,7 +55,7 @@ CMD_CHANGE_CAN_ID = 0xAE
 WRITE_HOME_AUX = 0xAE
 CHANGE_CAN_ID_AUX = 0x4B
 FACTORY_MOTOR_ID = 1
-FACTORY_MOVEMENT_DIRECTION = 1  # CCW, independently of the CW homing setting.
+FACTORY_MOVEMENT_DIRECTION = 1  # CCW; separate from the homing-direction setting.
 ACK_OK = 0x02
 ACK_CONDITION_ERROR = 0xE2
 ACK_FORMAT_ERROR = 0xEE
@@ -187,7 +187,7 @@ class HomingConfig:
 
 DEFAULT_HOMING_CONFIG = HomingConfig(
     mode=2,
-    direction=0,
+    direction=1,  # CCW close-side homing target for ITC-012 validation.
     homing_speed_rpm=300,
     homing_timeout_ms=120000,
     collision_speed_rpm=80,
