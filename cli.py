@@ -455,6 +455,15 @@ def print_human(command: str, resp: Dict[str, Any]) -> None:
                 f"version_raw={motor.get('version_raw_hex')}"
             )
         return
+    if command in {"motor_movement_direction_get", "motor_movement_direction_set"}:
+        direction = resp.get("movement_direction") or {}
+        print(
+            f"{command}: {'ok' if ack_ok(resp) else 'failed'} "
+            f"motor_id={resp.get('motor_id')} direction={direction.get('direction_name')} "
+            f"verified={resp.get('verified')} requested_store={resp.get('requested_store')} "
+            f"error={resp.get('error')}"
+        )
+        return
     if command in {"motor_homing_config_get", "motor_homing_config_apply"}:
         config = resp.get("after") or resp.get("config") or resp.get("current") or {}
         print(
@@ -719,12 +728,12 @@ units:
     )
     motor_config = motor_target.add_parser(
         "config",
-        help="read or automatically configure motor homing parameters; never starts motion",
+        help="read or configure homing parameters and movement-positive direction; never starts motion",
     )
     motor_config_sub = motor_config.add_subparsers(dest="config_action", required=True)
     motor_config_read = motor_config_sub.add_parser(
         "read",
-        help="read homing parameters; omit --id to scan the unique motor",
+        help="read homing parameters and movement-positive direction; omit --id to scan the unique motor",
     )
     motor_config_read.add_argument(
         "--id",
@@ -734,7 +743,7 @@ units:
     )
     motor_config_auto = motor_config_sub.add_parser(
         "auto",
-        help="write production homing parameters, request storage, and verify readable values without motion",
+        help="write production homing parameters and CCW movement-positive direction, request storage, and verify both without motion",
     )
     motor_config_auto.add_argument(
         "--id",
@@ -742,6 +751,12 @@ units:
         type=motor_id_value,
         help="target motor CAN ID, 1..255; omit to scan the unique motor",
     )
+    motor_direction = motor_config_sub.add_parser(
+        "direction", help="read or set movement-positive direction (not homing direction); no motion"
+    )
+    motor_direction.add_argument("direction", nargs="?", choices=("cw", "ccw"), help="omit to read")
+    motor_direction.add_argument("--id", dest="motor_id", type=motor_id_value, help="omit to scan the unique motor")
+    motor_direction.add_argument("--no-store", action="store_true", help="temporary change only; default requests nonvolatile storage")
     for target in ("door", "motor", "motor1"):
         target_parser = motor_target.add_parser(target, help=f"select {target} motor")
         target_sub = target_parser.add_subparsers(dest="action", required=True)
@@ -929,6 +944,11 @@ def command_from_args(args: argparse.Namespace) -> tuple[str, Dict[str, Any]]:
                 return "motor_homing_config_get", payload
             if args.config_action == "auto":
                 return "motor_homing_config_apply", payload
+            if args.config_action == "direction":
+                if args.direction is None:
+                    return "motor_movement_direction_get", payload
+                payload.update(direction=0 if args.direction == "cw" else 1, store=not args.no_store)
+                return "motor_movement_direction_set", payload
         if args.action in {"enable", "disable"}:
             return "motor_enable", {
                 "target": args.target,

@@ -4,6 +4,9 @@ This directory provides a C++17 customer-side wrapper. Customer code calls typed
 `DockClient` methods and receives parsed structures. Customer code does not
 need to build JSON strings or parse JSON replies directly.
 
+The RK-only production commands `motor_movement_direction_get/set` have no
+typed C++ wrapper; see `../GUIDANCE.md`. They do not change the customer API.
+
 Transport path:
 
 ```text

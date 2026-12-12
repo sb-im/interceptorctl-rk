@@ -623,8 +623,23 @@ function setMotorConfigTone(tone, label) {
   status.textContent = label;
 }
 
+function renderMotorDirection(parsed) {
+  const direction = parsed?.movement_direction;
+  const current = byId("motor-direction-current");
+  const valid = direction && (direction.direction === 0 || direction.direction === 1);
+  if (valid) {
+    current.textContent = direction.direction === 0 ? "顺时针（CW / 0）" : "逆时针（CCW / 1）";
+  } else {
+    current.textContent = "未确认（请重新回读）";
+  }
+  current.classList.toggle("matches", Boolean(valid && direction.direction === 1));
+  current.classList.toggle("mismatch", Boolean(valid && direction.direction !== 1));
+  current.title = valid ? `选项原始值：${direction.options_hex}` : (parsed?.movement_direction_error || "没有有效方向回读");
+}
+
 function renderMotorConfig(result, action) {
   const parsed = result && result.json;
+  if (action === "read" || action === "auto") renderMotorDirection(parsed);
   if (!result || !result.ok || !parsed || typeof parsed !== "object" || parsed.ok === false) {
     setMotorConfigTone("bad", "操作失败");
     byId("motor-config-message").textContent = result?.stderr || parsed?.error || result?.stdout || "未获得有效 JSON 结果。";
@@ -650,16 +665,23 @@ function renderMotorConfig(result, action) {
   }
 
   const reportedVerified = firstDefined(parsed, ["verified", "readback_verified", "matches", "configuration_matches"]);
-  const verified = reportedVerified === undefined ? (config ? motorConfigMatchesTarget(config) : null) : Boolean(reportedVerified);
+  const parametersMatch = config
+    ? motorConfigMatchesTarget(config) && parsed.movement_direction?.direction === 1 && Number(motorId) === 1
+    : null;
+  const verified = reportedVerified === undefined ? parametersMatch : Boolean(reportedVerified) && parametersMatch === true;
   byId("motor-config-verified").textContent = verified === true ? "回读一致" : verified === false ? "与目标不一致" : "未校验";
 
   if (action === "scan") {
+    byId("motor-direction-current").textContent = "请重新回读";
+    byId("motor-direction-current").classList.remove("matches", "mismatch");
+    byId("motor-direction-current").title = "";
     const found = motorId !== undefined;
     setMotorConfigTone(found ? "good" : "warn", found ? "已识别" : "未识别");
     byId("motor-config-message").textContent = found ? `已定向扫描 ID 1～32 并识别到唯一电机，ID = ${motorId}。可以继续回读或自动配置。` : "已定向扫描 ID 1～32，但没有识别到唯一电机。";
   } else if (action === "read") {
     setMotorConfigTone(config ? (verified ? "good" : "warn") : "warn", config ? "回读完成" : "无配置数据");
-    byId("motor-config-message").textContent = config ? (verified ? "当前参数已与自动配置目标一致。" : "当前参数已回读；黄色结果表示仍与自动配置目标不同。") : "命令成功，但返回中没有可展示的配置参数。";
+    const directionError = parsed.movement_direction_error ? ` 运动正方向未确认：${parsed.movement_direction_error}` : "";
+    byId("motor-config-message").textContent = (config ? (verified ? "当前电机 ID、回零参数和运动正方向均与自动配置目标一致。" : "当前参数已回读；请检查与目标不一致或尚未确认的项目（含运动正方向）。") : "命令成功，但返回中没有可展示的配置参数。") + directionError;
   } else {
     setMotorConfigTone(verified ? "good" : "warn", verified ? "配置已验证" : "校验不一致");
     const originalId = firstDefined(parsed, ["original_motor_id", "detected_motor_id"]);
@@ -669,19 +691,20 @@ function renderMotorConfig(result, action) {
       ? `检测到电机 ID ${originalId}，已改为 1 并复扫确认。`
       : idVerified ? "电机 ID 已确认是 1。" : "";
     byId("motor-config-message").textContent = verified
-      ? `${idMessage} 回零参数写入完成，回读值与目标全部一致。`.trim()
+      ? `${idMessage} 回零参数和 CCW 运动正方向均已写入并回读一致，已请求掉电保存（未做断电验证）。`.trim()
       : "写入命令已返回，但回读值与目标不一致，请查看黄色参数和右侧原始 JSON 日志。";
   }
 }
 
 async function runMotorConfigAction(button) {
   const action = button.dataset.action;
-  const labels = { scan: "扫描电机 ID", read: "回读电机回零参数", auto: "自动配置电机回零参数" };
+  const labels = { scan: "扫描电机 ID", read: "回读电机回零参数及运动正方向", auto: "自动配置回零参数和 CCW 运动正方向并校验" };
+  const args = button.dataset.cli.trim().split(/\s+/);
   for (const item of document.querySelectorAll(".motor-config-command")) item.disabled = true;
   setMotorConfigTone("loading", action === "scan" ? "正在扫描…" : action === "read" ? "正在回读…" : "正在配置…");
-  byId("motor-config-message").textContent = action === "auto" ? "正在逐个定向扫描 ID 1～32、校正生产 ID，并写入和回读参数；电机不会运动。" : action === "scan" ? "正在逐个定向扫描电机 ID 1～32（只读 1F 6B，不使用广播）…" : "正在等待 CAN 响应…";
+  byId("motor-config-message").textContent = action === "auto" ? "正在逐个定向扫描 ID 1～32、校正生产 ID，写入回零参数和 CCW 运动正方向并统一回读校验；不发送运动指令。" : action === "scan" ? "正在逐个定向扫描电机 ID 1～32（只读 1F 6B，不使用广播）…" : "正在等待 CAN 响应…";
   try {
-    const result = await executeCommand(button.dataset.cli.trim().split(/\s+/), labels[action] || button.textContent);
+    const result = await executeCommand(args, labels[action] || button.textContent);
     renderMotorConfig(result, action);
   } finally {
     for (const item of document.querySelectorAll(".motor-config-command")) item.disabled = false;

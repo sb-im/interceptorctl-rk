@@ -13,8 +13,22 @@ class StaticUiTests(unittest.TestCase):
 
     def test_static_assets_use_cache_busting_versions(self):
         html = (BASE_DIR / "static" / "index.html").read_text(encoding="utf-8")
-        self.assertIn('/static/styles.css?v=20260917-estop-angle-1', html)
-        self.assertIn('/static/app.js?v=20260917-estop-angle-1', html)
+        self.assertIn('/static/styles.css?v=20261212-motor-direction-3', html)
+        self.assertIn('/static/app.js?v=20261212-motor-direction-3', html)
+
+    def test_movement_direction_is_integrated_into_auto_configuration(self):
+        html = (BASE_DIR / "static" / "index.html").read_text(encoding="utf-8")
+        javascript = (BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn('data-cli="motor config auto"', html)
+        self.assertIn('id="motor-direction-current"', html)
+        self.assertIn("逆时针（CCW / 1）", html)
+        self.assertNotIn('class="motor-direction-settings"', html)
+        self.assertNotIn('data-action="direction-set"', html)
+        self.assertNotIn('data-action="direction-read"', html)
+        self.assertIn("parsed.movement_direction?.direction === 1", javascript)
+        self.assertNotIn('id="motor-direction-value"', html)
+        self.assertNotIn('id="motor-direction-store"', html)
+        self.assertNotIn('byId("motor-direction-value")', javascript)
 
     def test_button_angle_control_uses_cli_contract(self):
         html = (BASE_DIR / "static" / "index.html").read_text(encoding="utf-8")

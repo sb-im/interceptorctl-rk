@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Read and configure ZDT motor homing parameters over RK SocketCAN.
 
-This module deliberately exposes only three read/configuration operations:
+This module deliberately exposes only read/configuration operations:
 
 * discover the one motor at an addressed production ID from 1 through 32;
 * read its homing parameters (command ``0x22``); and
 * normalize the unique motor to factory CAN ID 1, write the factory homing
-  parameters (command ``0x4C``), and read them back.
+  parameters (``0x4C``) and CCW movement-positive direction (``0xD4``), then
+  verify both using independent readbacks;
+* read movement-positive direction (``0x1A`` bit 4), or explicitly change it
+  (``0xD4 0x60``) and verify it without changing homing parameters.
 
 It never sends enable, stop, homing, position, or any other motion/control
 command.  Multi-frame messages follow the motor firmware implementation: the
@@ -42,6 +45,9 @@ POST_ID_CHANGE_SETTLE_S = 0.5
 POST_ID_CHANGE_SCAN_ATTEMPTS = 3
 POST_ID_CHANGE_RETRY_INTERVAL_S = 0.25
 CMD_READ_VERSION = 0x1F
+CMD_READ_OPTIONS = 0x1A
+CMD_WRITE_DIRECTION = 0xD4
+WRITE_DIRECTION_AUX = 0x60
 CMD_READ_HOME_PARAMS = 0x22
 CMD_READ_STATUS = 0x3A
 CMD_WRITE_HOME_PARAMS = 0x4C
@@ -49,6 +55,7 @@ CMD_CHANGE_CAN_ID = 0xAE
 WRITE_HOME_AUX = 0xAE
 CHANGE_CAN_ID_AUX = 0x4B
 FACTORY_MOTOR_ID = 1
+FACTORY_MOVEMENT_DIRECTION = 1  # CCW, independently of the CW homing setting.
 ACK_OK = 0x02
 ACK_CONDITION_ERROR = 0xE2
 ACK_FORMAT_ERROR = 0xEE
@@ -62,6 +69,8 @@ SAFE_TX_COMMANDS = frozenset(
         CMD_READ_STATUS,
         CMD_WRITE_HOME_PARAMS,
         CMD_CHANGE_CAN_ID,
+        CMD_READ_OPTIONS,
+        CMD_WRITE_DIRECTION,
     )
 )
 
@@ -312,6 +321,15 @@ class MotorCanConfigurator:
                     motor_id=resolved_id,
                     config=config.to_dict(),
                 )
+                # Some older drivers lack 0x1A. Preserve a successful homing
+                # read while reporting the independent direction-read error.
+                try:
+                    result["movement_direction"] = self._read_direction_on_socket(
+                        sock, frames, resolved_id
+                    )
+                except MotorCanError as exc:
+                    result["movement_direction_error"] = str(exc)
+                    result["movement_direction_error_code"] = exc.code
             except Exception as exc:
                 self._set_error(result, exc)
             finally:
@@ -326,6 +344,11 @@ class MotorCanConfigurator:
         desired = DEFAULT_HOMING_CONFIG
         result.update(
             desired=desired.to_dict(),
+            desired_movement_direction={"direction": FACTORY_MOVEMENT_DIRECTION, "direction_name": "CCW"},
+            movement_direction_verified=False,
+            homing_verified=False,
+            homing_write_attempted=False,
+            direction_write_attempted=False,
             requested_store=True,
             factory_motor_id=FACTORY_MOTOR_ID,
             scan_method="targeted",
@@ -339,7 +362,7 @@ class MotorCanConfigurator:
             # durable.  Do not present storage persistence as verified.
             store_persistence_verifiable=False,
             verified=False,
-            verification_scope="ack_and_readable_homing_parameters",
+            verification_scope="ack_and_readable_homing_parameters_and_movement_direction",
         )
 
         with self._lock:
@@ -404,6 +427,8 @@ class MotorCanConfigurator:
                         id_change_verified=False,
                     )
 
+                # Prove 0x1A is supported before writing either parameter set.
+                result["direction_before"] = self._read_direction_on_socket(sock, frames, resolved_id)
                 poll_boundary = self._wait_for_mcu_poll_boundary(
                     sock, frames, resolved_id
                 )
@@ -438,6 +463,7 @@ class MotorCanConfigurator:
                         "0x4C factory payload must produce exactly three CAN frames",
                         packet_count=len(write_packets),
                     )
+                result["homing_write_attempted"] = True
                 for packet_index, packet_payload in enumerate(write_packets):
                     self._send_frame(
                         sock,
@@ -454,6 +480,14 @@ class MotorCanConfigurator:
                         f"motor rejected 0x4C with {ack['result_hex']}",
                         ack=ack,
                     )
+
+                # Same serialized transaction and motor ID: do not call the
+                # public setter here (it would lock/scan again). Both writes
+                # request persistence; only live readbacks can be verified.
+                self._write_direction_and_verify(
+                    sock, frames, resolved_id, FACTORY_MOVEMENT_DIRECTION,
+                    store=True, result=result, ack_key="direction_ack",
+                )
 
                 # The driver may acknowledge 0x4C before its flash/update
                 # work has fully settled.  Also, the MCU's next periodic poll
@@ -480,12 +514,117 @@ class MotorCanConfigurator:
                         mismatches=mismatches,
                     )
 
+                result.update(ok=True, verified=True, homing_verified=True)
+            except Exception as exc:
+                self._set_error(result, exc)
+            finally:
+                self._close_socket(sock)
+        return result
+
+    def read_movement_direction(self, motor_id: Optional[int] = None) -> Dict[str, Any]:
+        return self._movement_direction_operation(motor_id)
+
+    def set_movement_direction(
+        self, direction: int, motor_id: Optional[int] = None, *, store: bool = True
+    ) -> Dict[str, Any]:
+        # Validate before opening CAN, including missing/invalid JSON arguments.
+        if type(direction) is not int or direction not in (0, 1) or type(store) is not bool:
+            result = self._base_result("set_movement_direction")
+            self._set_error(result, MotorCanError(
+                "invalid_direction_parameter", "direction must be 0 (CW) or 1 (CCW); store must be boolean"
+            ))
+            return result
+        return self._movement_direction_operation(motor_id, direction=direction, store=store)
+
+    def _movement_direction_operation(
+        self, motor_id: Optional[int], *, direction: Optional[int] = None, store: bool = True
+    ) -> Dict[str, Any]:
+        writing = direction is not None
+        result = self._base_result("set_movement_direction" if writing else "read_movement_direction")
+        frames = result["frames"]
+        if writing:
+            result.update(
+                requested_direction=direction, requested_store=store,
+                store_persistence_verifiable=False, verified=False,
+                write_attempted=False, verification_scope="ack_and_live_movement_direction",
+            )
+        with self._lock:
+            sock = None
+            try:
+                requested_id = self._validate_motor_id(motor_id) if motor_id is not None else None
+                sock = self._open_socket()
+                # Writes always discover the unique motor; never broadcast,
+                # normalize its ID, or overwrite homing parameters here.
+                resolved_id, motors = self._resolve_motor_id(sock, frames, None if writing else requested_id)
+                result["motor_id"] = resolved_id
+                if motors is not None:
+                    result.update(motor_ids=[item["motor_id"] for item in motors], motors=motors)
+                if writing and requested_id is not None and requested_id != resolved_id:
+                    raise MotorCanError("requested_motor_id_mismatch", "scanned motor ID differs from requested ID")
+                before = self._read_direction_on_socket(sock, frames, resolved_id)
+                if not writing:
+                    result.update(ok=True, movement_direction=before)
+                    return result
+                result["direction_before"] = before
+                self._write_direction_and_verify(
+                    sock, frames, resolved_id, direction, store=store, result=result, ack_key="ack"
+                )
                 result.update(ok=True, verified=True)
             except Exception as exc:
                 self._set_error(result, exc)
             finally:
                 self._close_socket(sock)
         return result
+
+    def _write_direction_and_verify(
+        self, sock: Any, frames: List[Dict[str, Any]], motor_id: int,
+        direction: int, *, store: bool, result: Dict[str, Any], ack_key: str,
+    ) -> None:
+        result["direction_poll_boundary"] = self._wait_for_mcu_poll_boundary(sock, frames, motor_id)
+        result.update(write_attempted=True, direction_write_attempted=True, movement_direction_verified=False)
+        self._send_frame(sock, frames, motor_id << 8, bytes((
+            CMD_WRITE_DIRECTION, WRITE_DIRECTION_AUX, int(store), direction, FRAME_END
+        )))
+        # No blind retries: an ACK timeout may still mean D4 took effect.
+        ack = self._wait_for_write_ack(sock, frames, motor_id, command=CMD_WRITE_DIRECTION)
+        result[ack_key] = ack
+        if ack["result"] != ACK_OK:
+            raise MotorCanError("direction_write_rejected", f"motor rejected 0xD4 with {ack['result_hex']}")
+        self._sleeper(0.1)
+        after = self._read_direction_on_socket(sock, frames, motor_id)
+        result["movement_direction"] = after
+        if after["direction"] != direction:
+            raise MotorCanError("direction_readback_mismatch", "0xD4 acknowledged but 0x1A direction did not match")
+        result["movement_direction_verified"] = True
+
+    def _read_direction_on_socket(
+        self, sock: Any, frames: List[Dict[str, Any]], motor_id: int
+    ) -> Dict[str, Any]:
+        base_id = self._validate_motor_id(motor_id) << 8
+        self._send_frame(sock, frames, base_id, bytes((CMD_READ_OPTIONS, FRAME_END)))
+        deadline = self._monotonic() + self.timeout_s
+        while True:
+            received = self._receive_frame(sock, frames, deadline)
+            if received is None:
+                raise MotorCanError("read_direction_timeout", "timed out waiting for 0x1A movement direction", motor_id=motor_id)
+            ext_id, packet_index, data = received
+            if ext_id != base_id or packet_index != 0 or data[:1] != bytes((CMD_READ_OPTIONS,)):
+                continue
+            if data == bytes((CMD_READ_OPTIONS, FRAME_END)):
+                continue  # Another CAN participant's query, not a response.
+            if len(data) not in (3, 4) or data[-1] != FRAME_END:
+                raise MotorCanError("invalid_direction_response", "0x1A must return one or two option bytes", data_hex=_hex_bytes(data))
+            # Older drivers return one byte; current Y42 returns big-endian
+            # uint16 (e.g. 1A 00 04 6B). MotDir is bit 4 of the low byte.
+            flags = int.from_bytes(data[1:-1], "big")
+            direction = (flags >> 4) & 1
+            return {
+                "direction": direction,
+                "direction_name": "CW" if direction == 0 else "CCW",
+                "options_raw": flags,
+                "options_hex": _hex_bytes(data[1:-1]),
+                "data_hex": _hex_bytes(data),
+            }
 
     def _base_result(self, operation: str) -> Dict[str, Any]:
         return {
@@ -975,6 +1114,8 @@ class MotorCanConfigurator:
         sock: Any,
         frames: List[Dict[str, Any]],
         motor_id: int,
+        *,
+        command: int = CMD_WRITE_HOME_PARAMS,
     ) -> Dict[str, Any]:
         base_id = motor_id << 8
         deadline = self._monotonic() + self.timeout_s
@@ -983,7 +1124,7 @@ class MotorCanConfigurator:
             if received is None:
                 raise MotorCanError(
                     "write_ack_timeout",
-                    "timed out waiting for the motor's 0x4C acknowledgement",
+                    f"timed out waiting for the motor's 0x{command:02X} acknowledgement; do not blindly retry a write",
                     motor_id=motor_id,
                 )
             ext_id, packet_index, data = received
@@ -991,7 +1132,7 @@ class MotorCanConfigurator:
                 ext_id != base_id
                 or packet_index != 0
                 or len(data) != 3
-                or data[0] != CMD_WRITE_HOME_PARAMS
+                or data[0] != command
                 or data[-1] != FRAME_END
             ):
                 continue
