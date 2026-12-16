@@ -63,8 +63,8 @@ sudo systemctl disable --now sbmcu.service 2>/dev/null || true
 
 - API 读取类：`version`、`manual_open_angle_get`、`stop_status`、`motor_status`、`power_status`、`ups_status`、`env_status`、`led_status`、`switch_status`、`ac_status`。
 - API 控制类：`door_open`、`door_close`、`manual_open_angle_set`、`power_set`、`power_on`、`power_off`、`led_set`、`ac_control`、`aircraft_read`、`aircraft_transfer`。
-- 底层读取/调试类：`status`、`power_raw_transfer`、`motor_can_scan`、`motor_homing_config_get`、`motor_movement_direction_get`。
-- 底层配置/控制/调试类：`motor_homing_config_apply`、`motor_movement_direction_set`、`motor_enable`、`motor_trapezoid`、`motor_stop`、`motor_release_stop`。
+- 底层读取/调试类：`status`、`power_raw_transfer`、`motor_can_scan`、`motor_homing_config_get`。
+- 底层配置/控制/调试类：`motor_homing_config_apply`、`motor_enable`、`motor_trapezoid`、`motor_stop`、`motor_release_stop`。
 
 详细参数、返回示例、电机单位和电源错误码说明见 `GUIDANCE_CPP.md`。
 
@@ -74,24 +74,7 @@ sudo systemctl disable --now sbmcu.service 2>/dev/null || true
 
 统一开门角度可通过 `manual_open_angle_get` 查询，通过 `manual_open_angle_set` 的 `{"angle":90}` 或 `{"angle":120}` 设置。`0x003E` 及以上固件每次设置后使用独立 MCU 命令 ID 23 回读，只有回读值与目标相同才持久化并返回成功；返回字段 `mcu_readback_command_id` 可确认实际使用的回读命令。daemon 启动、串口重连或 MCU 独立复位后会自动重新核验和下发。`0x003F` 起，此配置同时影响 RK/API `door open`、实体按钮开门和急停解除后的自动开门。
 
-生产调试网页的电机回零参数功能由 daemon 直接使用 RK `can0` 完成。扫描不使用广播指令，而是依次向电机 ID 1～32 定向发送只读版本查询 `1F 6B`，只有识别到唯一电机才继续。若扫描到的 ID 不是 1，会先主动读取并记录旧 ID 状态，再持久化修改为 ID 1，随后再次定向扫描 1～32，且必须唯一确认 ID 1。电机上电默认使能，该状态会记录在结果中，但不会阻止 ID 或回零参数配置。然后固定写入无感碰撞回零、CCW、300 RPM、120000 ms、检测 80 RPM / 2000 mA / 400 ms、禁用上电自动回零，并请求掉电保存。写入后使用 `0x22` 回读逐字段验证。任一改址或复扫步骤失败都不会发送 `0x4C`。该流程不会使能或失能电机、触发回零、清零或发送运动命令，配置期间不要按实体开盖按钮。
-
-### 运动正方向（生产调试）
-
-`motor_movement_direction_get` 使用 `1A 6B` 读取选项 bit4，兼容一/两字节选项。
-`motor_movement_direction_set` 参数为 `{"direction":0,"store":true}`：
-方向 0=CW、1=CCW，store 默认 true 请求掉电保存，false 仅临时修改。
-可选 `motor_id`；写入总会定向扫描唯一电机，指定 ID 必须与扫描结果一致。
-通过 RK CAN 发送 `D4 60`，ACK 成功后用 `1A` 回读，结果在 `movement_direction`，
-`verified` 仅表示 ACK 和当前方向一致，不能证明掉电保存。收发原始帧保留在 `frames`。
-独立方向接口不改电机 ID、不改回零参数、不触发运动。
-网页已去掉独立方向操作区，统一由 `motor_homing_config_apply` 完成生产 ID 校正、
-回零参数写入和固定 CCW 方向写入（`D4 60 01 01 6B`），两项均请求掉电保存。
-`direction_ack` 为方向写入 ACK，`movement_direction_verified` 和 `homing_verified`
-分别表示方向与回零参数回读结果；两项均通过才令总结果 `ok/verified=true`。
-`motor_homing_config_get` 附带独立方向回读；若该项失败，用
-`movement_direction_error` 报告，不影响已成功读取的回零参数。
-请在电机停止时设置，由人工验证物理方向。这些是生产调试接口，不新增 C++ 客户封装。
+生产调试网页的电机回零参数功能由 daemon 直接使用 RK `can0` 完成。扫描不使用广播指令，而是依次向电机 ID 1～32 定向发送只读版本查询 `1F 6B`，只有识别到唯一电机才继续。若扫描到的 ID 不是 1，会先主动读取并记录旧 ID 状态，再持久化修改为 ID 1，随后再次定向扫描 1～32，且必须唯一确认 ID 1。电机上电默认使能，该状态会记录在结果中，但不会阻止 ID 或回零参数配置。然后固定写入无感碰撞回零、CW、300 RPM、120000 ms、检测 80 RPM / 2000 mA / 400 ms、禁用上电自动回零，并请求掉电保存。写入后使用 `0x22` 回读逐字段验证。任一改址或复扫步骤失败都不会发送 `0x4C`。该流程不会使能或失能电机、触发回零、清零或发送运动命令，配置期间不要按实体开盖按钮。
 
 ## 4. 急停接口
 

@@ -22,12 +22,6 @@ Only command ACK/data responses are expected during normal operation.
 Current released STM32 firmware version: `0x003F`.
 Current RK3588 `interceptorctl` release branch: `main`.
 
-RK update (2026-12-12): factory-web automatic configuration now combines
-motor ID normalization, CCW homing, and CCW movement-positive direction
-with ACK/readback verification. Both directions are displayed as separate
-parameters; no separate direction-selection panel is required.
-This update does not change or flash MCU firmware.
-
 Firmware `0x003F` keeps the field-verified fan, runtime 90/120-degree setting,
 and dedicated MCU command 23 readback. RK/API `door open`, emergency-stop
 release auto-open, and the physical cover button now share one configured target.
@@ -261,9 +255,6 @@ The setting command is accepted only for 90 or 120 degrees.
 ./interceptorctl motor config read --id 1
 ./interceptorctl motor config auto
 ./interceptorctl motor config auto --id 1
-./interceptorctl motor config direction                    # read movement-positive direction
-./interceptorctl motor config direction ccw                # request persistent CCW, then read back
-./interceptorctl motor config direction cw --no-store      # temporary CW, then read back
 
 ./interceptorctl motor door enable
 ./interceptorctl motor door disable
@@ -303,24 +294,10 @@ reads and records the driver status, persistently changes it to ID 1, and
 repeats the directed 1-through-32 scan, which must find only ID 1. It then writes the
 following fixed production values and reads them back field by field:
 
-- sensorless/collision homing, counterclockwise direction
+- sensorless/collision homing, clockwise direction
 - homing speed `300 RPM`, timeout `120000 ms`
 - collision detection speed `80 RPM`, current `2000 mA`, time `400 ms`
 - power-on automatic homing disabled; non-volatile storage requested
-- movement-positive direction CCW (`D4 60 01 01 6B`), as a separate setting
-
-Movement-positive direction is independent of homing direction and the pulse
-DIR-pin setting. `config direction` reads option bit 4 using `1A 6B` (one- or
-two-byte flags). Supplying `cw` or `ccw` scans for the unique motor, writes
-`D4 60 <Store> <Dir> 6B`, and verifies the ACK and live direction. It never
-changes the CAN ID or homing parameters. `config auto` integrates a fixed CCW
-write and only succeeds after both homing and movement-direction readbacks
-match. Its JSON includes `direction_ack`, `movement_direction_verified`, and
-`homing_verified`; top-level `verified` covers both. `config read` also reports
-direction under `movement_direction`, or reports
-an independent `movement_direction_error` without discarding homing data.
-Keep the motor stationary during configuration; verify physical direction
-manually afterwards. Persistence is requested, not power-cycle verified.
 
 These commands do not enable or disable the driver, start homing, clear
 position, or issue any movement command. The production motor normally powers

@@ -40,9 +40,6 @@ def dispatch_motor_can(
     client: McuClient,
     operation: str,
     motor_id: Any = None,
-    *,
-    direction: Any = None,
-    store: Any = True,
 ) -> Dict[str, Any]:
     """Run one direct SocketCAN operation through the daemon-owned instance."""
     configurator = getattr(client, "_motor_can_configurator", None)
@@ -65,10 +62,6 @@ def dispatch_motor_can(
                 return configurator.read_homing_config(motor_id)
             if operation == "apply":
                 return configurator.apply_default_homing_config(motor_id)
-            if operation == "direction_read":
-                return configurator.read_movement_direction(motor_id)
-            if operation == "direction_set":
-                return configurator.set_movement_direction(direction, motor_id, store=store)
             raise ValueError(f"unknown motor CAN operation: {operation}")
 
         if lock is None:
@@ -668,13 +661,6 @@ def dispatch(
         return dispatch_motor_can(client, "read", args.get("motor_id", args.get("id")))
     if cmd == "motor_homing_config_apply":
         return dispatch_motor_can(client, "apply", args.get("motor_id", args.get("id")))
-    if cmd == "motor_movement_direction_get":
-        return dispatch_motor_can(client, "direction_read", args.get("motor_id", args.get("id")))
-    if cmd == "motor_movement_direction_set":
-        return dispatch_motor_can(
-            client, "direction_set", args.get("motor_id", args.get("id")),
-            direction=args.get("direction"), store=args.get("store", True),
-        )
     if cmd == "stop_status":
         return client.get_stop_status()
     if cmd == "ups_status":

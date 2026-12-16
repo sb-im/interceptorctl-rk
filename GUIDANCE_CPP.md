@@ -12,10 +12,6 @@
 
 ## 1. 通信方式
 
-生产网页新增的 `motor_movement_direction_get/set` 属于 RK 直连 CAN 的生产调试接口，
-不新增 `DockClient` 封装，也不改变客户开门/回零接口。参数和返回字段见 `GUIDANCE.md`。
-运动正方向与回零方向不同；修改后须由人工确认物理方向。
-
 客户程序和 daemon 是两个 Linux 进程：
 
 ```text

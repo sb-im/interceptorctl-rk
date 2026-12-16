@@ -45,7 +45,7 @@ CURRENT_LOGICAL = bytes.fromhex(
     "22 00 00 00 1E 00 00 27 10 01 2C 03 20 00 3C 00 6B"
 )
 DESIRED_LOGICAL = bytes.fromhex(
-    "22 02 01 01 2C 00 01 D4 C0 00 50 07 D0 01 90 00 6B"
+    "22 02 00 01 2C 00 01 D4 C0 00 50 07 D0 01 90 00 6B"
 )
 STATUS_DISABLED = can_frame(0x0100, bytes.fromhex("3A 02 6B"))
 STATUS_ENABLED = can_frame(0x0100, bytes.fromhex("3A 03 6B"))
@@ -59,16 +59,8 @@ CHANGE_ID_ACK_OLD_7 = can_frame(0x0700, bytes((0xAE, ACK_OK, 0x6B)))
 
 
 class FakeSocket:
-    def __init__(self, receive_script: list[object], *, option_flags=0x0004,
-                 option_width=2, direction_ack=ACK_OK, apply_direction=True):
+    def __init__(self, receive_script: list[object]):
         self.receive_script = list(receive_script)
-        # Respond to the independent single-frame option commands without
-        # changing the scripted homing/ID protocol fault scenarios below.
-        self.immediate: list[object] = []
-        self.option_flags = option_flags
-        self.option_width = option_width
-        self.direction_ack = direction_ack
-        self.apply_direction = apply_direction
         self.sent: list[bytes] = []
         self.bound = None
         self.timeout = None
@@ -82,31 +74,15 @@ class FakeSocket:
 
     def send(self, frame: bytes) -> int:
         self.sent.append(frame)
-        raw_id, dlc, raw = CAN_FRAME_STRUCT.unpack(frame)
-        ext_id, data = raw_id & CAN_EFF_MASK, raw[:dlc]
-        if data == bytes.fromhex("1A 6B"):
-            if self.option_flags is None:
-                self.immediate.append(TIMEOUT)
-            else:
-                payload = b"\x1a" + self.option_flags.to_bytes(self.option_width, "big") + b"\x6b"
-                self.immediate.append(can_frame(ext_id, payload))
-        elif data[:2] == bytes.fromhex("D4 60"):
-            if self.direction_ack == ACK_OK and self.apply_direction:
-                self.option_flags = (self.option_flags & ~0x10) | (data[3] << 4)
-            self.immediate.append(can_frame(ext_id, bytes((0xD4, self.direction_ack, 0x6B))))
         return len(frame)
 
     def recv(self, _size: int) -> bytes:
-        if not self.immediate and not self.receive_script:
+        if not self.receive_script:
             raise socket.timeout()
-        item = (self.immediate if self.immediate else self.receive_script).pop(0)
+        item = self.receive_script.pop(0)
         if item is TIMEOUT:
             raise socket.timeout()
         assert isinstance(item, bytes)
-        if item == WRITE_ACK:
-            # Additional quiet window for D4 before the existing scripted
-            # quiet window used for the final multi-frame homing readback.
-            self.immediate.extend([STATUS_DISABLED, TIMEOUT])
         return item
 
     def close(self) -> None:
@@ -154,13 +130,13 @@ class MotorCanPacketTest(unittest.TestCase):
         self.assertEqual(
             logical,
             bytes.fromhex(
-                "4C AE 01 02 01 01 2C 00 01 D4 C0 00 50 07 D0 01 90 00 6B"
+                "4C AE 01 02 00 01 2C 00 01 D4 C0 00 50 07 D0 01 90 00 6B"
             ),
         )
         self.assertEqual(
             _split_command_payload(logical),
             [
-                bytes.fromhex("4C AE 01 02 01 01 2C 00"),
+                bytes.fromhex("4C AE 01 02 00 01 2C 00"),
                 bytes.fromhex("4C 01 D4 C0 00 50 07 D0"),
                 bytes.fromhex("4C 01 90 00 6B"),
             ],
@@ -265,7 +241,7 @@ class MotorCanPacketTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            unpack_sent(fake), [(0x0100, bytes.fromhex("22 6B")), (0x0100, bytes.fromhex("1A 6B"))]
+            unpack_sent(fake), [(0x0100, bytes.fromhex("22 6B"))]
         )
 
     def test_read_ignores_malformed_long_status_frame(self) -> None:
@@ -334,10 +310,6 @@ class MotorCanApplyTest(unittest.TestCase):
 
         self.assertTrue(result["ok"])
         self.assertTrue(result["verified"])
-        self.assertTrue(result["movement_direction_verified"])
-        self.assertTrue(result["homing_verified"])
-        self.assertEqual(result["movement_direction"]["direction"], 1)
-        self.assertEqual(result["direction_ack"]["result"], ACK_OK)
         self.assertTrue(result["requested_store"])
         self.assertFalse(result["store_persistence_verifiable"])
         self.assertEqual(result["ack"]["result"], ACK_OK)
@@ -350,17 +322,14 @@ class MotorCanApplyTest(unittest.TestCase):
             sent,
             [
                 *expected_scan_queries(),
-                (0x0100, bytes.fromhex("1A 6B")),
                 (0x0100, bytes.fromhex("22 6B")),
-                (0x0100, bytes.fromhex("4C AE 01 02 01 01 2C 00")),
+                (0x0100, bytes.fromhex("4C AE 01 02 00 01 2C 00")),
                 (0x0101, bytes.fromhex("4C 01 D4 C0 00 50 07 D0")),
                 (0x0102, bytes.fromhex("4C 01 90 00 6B")),
-                (0x0100, bytes.fromhex("D4 60 01 01 6B")),
-                (0x0100, bytes.fromhex("1A 6B")),
                 (0x0100, bytes.fromhex("22 6B")),
             ],
         )
-        self.assertTrue(all(data[0] in (0x1F, 0x22, 0x4C, 0x1A, 0xD4) for _, data in sent))
+        self.assertTrue(all(data[0] in (0x1F, 0x22, 0x4C) for _, data in sent))
         self.assertFalse(result["motor_id_changed"])
         self.assertTrue(result["motor_id_verified"])
         self.assertFalse(any(data[0] == 0xAE for _, data in sent))
@@ -432,22 +401,6 @@ class MotorCanApplyTest(unittest.TestCase):
         self.assertEqual(result["ack"]["result"], ACK_OK)
         self.assertIn("mode", result["mismatches"])
 
-    def test_cw_homing_readback_fails_even_when_movement_direction_is_ccw(self) -> None:
-        cw_homing = DESIRED_LOGICAL[:2] + b"\x00" + DESIRED_LOGICAL[3:]
-        fake = FakeSocket(
-            [
-                VERSION_ID_1, TIMEOUT, STATUS_DISABLED, TIMEOUT,
-                *response_packets(1, cw_homing), WRITE_ACK,
-                STATUS_DISABLED, TIMEOUT, *response_packets(1, cw_homing),
-            ]
-        )
-        result = configurator(fake).apply_default_homing_config(1)
-
-        self.assertFalse(result["verified"])
-        self.assertTrue(result["movement_direction_verified"])
-        self.assertEqual(result["error_code"], "readback_mismatch")
-        self.assertEqual(result["mismatches"]["direction"], {"expected": 1, "actual": 0})
-
     def test_apply_changes_non_factory_id_then_rescans_before_configuration(self) -> None:
         fake = FakeSocket(
             [
@@ -488,13 +441,10 @@ class MotorCanApplyTest(unittest.TestCase):
                 (0x0700, bytes.fromhex("3A 6B")),
                 (0x0700, bytes.fromhex("AE 4B 01 01 6B")),
                 *expected_scan_queries(),
-                (0x0100, bytes.fromhex("1A 6B")),
                 (0x0100, bytes.fromhex("22 6B")),
-                (0x0100, bytes.fromhex("4C AE 01 02 01 01 2C 00")),
+                (0x0100, bytes.fromhex("4C AE 01 02 00 01 2C 00")),
                 (0x0101, bytes.fromhex("4C 01 D4 C0 00 50 07 D0")),
                 (0x0102, bytes.fromhex("4C 01 90 00 6B")),
-                (0x0100, bytes.fromhex("D4 60 01 01 6B")),
-                (0x0100, bytes.fromhex("1A 6B")),
                 (0x0100, bytes.fromhex("22 6B")),
             ],
         )
@@ -787,37 +737,6 @@ class MotorCanApplyTest(unittest.TestCase):
         self.assertEqual(result["motor_ids"], [1, 7])
         sent = unpack_sent(fake)
         self.assertEqual(sent, expected_scan_queries())
-
-
-class MovementDirectionIntegrationTest(unittest.TestCase):
-    def test_read_accepts_one_and_two_option_bytes(self):
-        for width in (1, 2):
-            fake = FakeSocket([], option_flags=0x14, option_width=width)
-            result = configurator(fake).read_movement_direction(1)
-            self.assertTrue(result["ok"])
-            self.assertEqual(result["movement_direction"]["direction"], 1)
-            self.assertEqual(unpack_sent(fake), [(0x100, bytes.fromhex("1A 6B"))])
-
-    def test_auto_does_not_write_parameters_without_direction_read(self):
-        fake = FakeSocket([VERSION_ID_1, TIMEOUT], option_flags=None)
-        result = configurator(fake).apply_default_homing_config()
-        self.assertFalse(result["ok"])
-        self.assertFalse(result["verified"])
-        self.assertFalse(any(data[0] in (0x4C, 0xD4) for _, data in unpack_sent(fake)))
-
-    def test_auto_direction_rejection_or_mismatch_is_not_success(self):
-        for ack, apply, error in ((0xE2, True, "direction_write_rejected"),
-                                  (ACK_OK, False, "direction_readback_mismatch")):
-            fake = FakeSocket([
-                VERSION_ID_1, TIMEOUT, STATUS_DISABLED, TIMEOUT,
-                *response_packets(1, CURRENT_LOGICAL), WRITE_ACK,
-            ], direction_ack=ack, apply_direction=apply)
-            result = configurator(fake).apply_default_homing_config()
-            self.assertFalse(result["ok"])
-            self.assertFalse(result["verified"])
-            self.assertFalse(result["movement_direction_verified"])
-            self.assertEqual(result["error_code"], error)
-            self.assertEqual(unpack_sent(fake).count((0x100, bytes.fromhex("D4 60 01 01 6B"))), 1)
 
 
 if __name__ == "__main__":
